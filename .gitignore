@@ -1,0 +1,23 @@
+# Binaries
+memefs
+mkmemefs
+
+# Object files and libraries
+*.o
+*.a
+*.so
+
+# Disk images and test files
+*.img
+test_mount/
+
+# IDE / Editor files
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS artifacts
+.DS_Store
+Thumbs.db
