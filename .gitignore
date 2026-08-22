@@ -21,3 +21,6 @@ test_mount/
 # OS artifacts
 .DS_Store
 Thumbs.db
+
+# Personal notes
+summaryy.txt

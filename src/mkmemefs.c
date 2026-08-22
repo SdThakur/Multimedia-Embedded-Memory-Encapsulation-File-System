@@ -1,8 +1,8 @@
 /*
  * mkmemefs.c - MEMEFS filesystem image creator
- * 
- * Creates a disk image conforming to MEMEFS specifications for CMSC 421 Project 4
- * 
+ *
+ * Creates a disk image conforming to MEMEFS specifications.
+ *
  * - Block 0: Backup superblock
  * - Block 1-220: User data blocks
  * - Block 239: Backup FAT
@@ -69,7 +69,7 @@ typedef struct {
 #define CHECK_WRITE(fd, buf, size, msg) \
     if (write(fd, buf, size) != (ssize_t)(size)) { perror(msg); goto error; }
 
-/* Convert values to big-endian as specified on page 3 */
+/* Convert values to big-endian */
 static uint16_t to_be16(uint16_t val) { return htons(val); }
 static uint32_t to_be32(uint32_t val) { return htonl(val); }
 
@@ -197,7 +197,7 @@ int main(int argc, char *argv[]) {
     int ret = EXIT_FAILURE;
     uint16_t fat[TOTAL_BLOCKS] = {0};  // Initialize all blocks as free
     
-    // Sample file data (page 20)
+    // Sample file data
     const char *filename = "HELLO";
     const char *extension = "TXT";
     const char *content = "Hello from MEMEFS!\n";

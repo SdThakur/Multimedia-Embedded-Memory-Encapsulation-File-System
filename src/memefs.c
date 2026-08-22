@@ -1,5 +1,5 @@
 /*
- * memefs.c - MEMEFS FUSE implementation for CMSC 421 Project 4
+ * memefs.c - MEMEFS FUSE filesystem implementation
  */
 
 #define FUSE_USE_VERSION 35
@@ -75,7 +75,7 @@ static uint16_t fat[TOTAL_BLOCKS]; // File Allocation Table
 static DirEntry *dir_entries = NULL; // Directory entries array
 static int dir_entry_count = 0;   // Number of valid directory entries
 
-/* Helper functions for byte order conversion (page 3 specifies big-endian) */
+/* Helper functions for byte order conversion (big-endian on disk) */
 static inline uint16_t from_be16(uint16_t val) { return ntohs(val); }
 static inline uint32_t from_be32(uint32_t val) { return ntohl(val); }
 static inline uint16_t to_be16(uint16_t val) { return htons(val); }
@@ -319,7 +319,7 @@ static int load_directory() {
             continue;
         }
 
-        // Validate filename (page 9)
+        // Validate filename
         if (!validate_filename(entry->filename)) {
             continue;
         }
@@ -521,7 +521,7 @@ static int memefs_create(const char *path, mode_t mode, struct fuse_file_info *f
     }
     if (free_block == 0) return -ENOSPC;
 
-    // Parse filename into 8.3 format (page 9)
+    // Parse filename into 8.3 format
     const char *filename = strrchr(path, '/') + 1;
     const char *dot = strchr(filename, '.');
     char base[MAX_FILENAME + 1] = {0};
@@ -670,7 +670,7 @@ static int memefs_write(const char *path, const char *buf, size_t size, off_t of
     return size;
 }
 
-/* FUSE operation: truncate file (optional for Part 2) */
+/* FUSE operation: truncate file */
 static int memefs_truncate(const char *path, off_t size, struct fuse_file_info *fi) {
     if (DEBUG) fprintf(stderr, "DEBUG: truncate called for path: %s\n", path);
     (void)fi;
@@ -753,7 +753,7 @@ static int memefs_unlink(const char *path) {
     return 0;
 }
 
-/* FUSE operation: update timestamps (optional) */
+/* FUSE operation: update timestamps */
 static int memefs_utimens(const char *path, const struct timespec ts[2],
                          struct fuse_file_info *fi) {
     if (DEBUG) fprintf(stderr, "DEBUG: utimens called for path: %s\n", path);
@@ -775,15 +775,15 @@ static int memefs_utimens(const char *path, const struct timespec ts[2],
 
 /* FUSE operations structure */
 static struct fuse_operations memefs_oper = {
-    .getattr = memefs_getattr,    // Required for Part 1
-    .readdir = memefs_readdir,    // Required for Part 1
-    .open = memefs_open,          // Required for Part 1
-    .read = memefs_read,          // Required for Part 1
-    .create = memefs_create,      // Required for Part 2
-    .unlink = memefs_unlink,      // Required for Part 2
-    .write = memefs_write,        // Required for Part 2
-    .truncate = memefs_truncate,  // Optional for Part 2
-    .utimens = memefs_utimens     // Optional
+    .getattr  = memefs_getattr,
+    .readdir  = memefs_readdir,
+    .open     = memefs_open,
+    .read     = memefs_read,
+    .create   = memefs_create,
+    .unlink   = memefs_unlink,
+    .write    = memefs_write,
+    .truncate = memefs_truncate,
+    .utimens  = memefs_utimens
 };
 
 /* Cleanup resources */
@@ -836,7 +836,7 @@ int main(int argc, char *argv[]) {
     fuse_argv[argc-2] = (char*)mountpoint;
     fuse_argv[argc-1] = NULL;
 
-    // Start FUSE (page 13)
+    // Start FUSE
     int ret = fuse_main(argc-1, fuse_argv, &memefs_oper, NULL);
     cleanup();
     return ret;
