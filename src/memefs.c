@@ -111,7 +111,8 @@ static int is_valid_filename_char(char c) {
 /* Validate complete filename  */
 static int validate_filename(const char *filename) {
     for (int i = 0; i < 11 && filename[i]; i++) {
-        if (!is_valid_filename_char(filename[i])) {
+        // Spaces are padding in the fixed-width 8.3 field
+        if (filename[i] != ' ' && !is_valid_filename_char(filename[i])) {
             return 0;
         }
     }
@@ -181,6 +182,22 @@ static int write_directory() {
     return 0;
 }
 
+/* Build "NAME.EXT" (or "NAME" when there is no extension) from a padded 8.3 field */
+static void format_filename(const char raw[11], char out[13]) {
+    int len = 0;
+    for (int i = 0; i < MAX_FILENAME && raw[i] && raw[i] != ' '; i++) {
+        out[len++] = raw[i];
+    }
+    const char *ext = raw + MAX_FILENAME;
+    if (ext[0] && ext[0] != ' ') {
+        out[len++] = '.';
+        for (int i = 0; i < MAX_EXTENSION && ext[i] && ext[i] != ' '; i++) {
+            out[len++] = ext[i];
+        }
+    }
+    out[len] = '\0';
+}
+
 /* Find file by path in directory entries */
 static DirEntry* find_file(const char *path) {
     if (strcmp(path, "/") == 0) return NULL;  // Root directory
@@ -194,10 +211,8 @@ static DirEntry* find_file(const char *path) {
     for (int i = 0; i < dir_entry_count; i++) {
         if (dir_entries[i].type_permission == 0) continue;  // Skip empty entries
         
-        // Format filename as "NAME.EXT"
         char entry_name[13];
-        snprintf(entry_name, sizeof(entry_name), "%.8s.%.3s", 
-                dir_entries[i].filename, dir_entries[i].filename + 8);
+        format_filename(dir_entries[i].filename, entry_name);
         
         if (strcmp(filename, entry_name) == 0) {
             return &dir_entries[i];
@@ -295,7 +310,7 @@ static int load_directory() {
 
     // Parse directory entries
     dir_entry_count = (dir_blocks * BLOCK_SIZE) / DIR_ENTRY_SIZE;
-    dir_entries = malloc(dir_entry_count * sizeof(DirEntry));
+    dir_entries = calloc(dir_entry_count, sizeof(DirEntry));
     if (!dir_entries) {
         perror("Failed to allocate entries memory");
         free(dir_data);
@@ -336,7 +351,8 @@ static int load_directory() {
         memcpy(&dir_entries[valid_entries++], entry, sizeof(DirEntry));
     }
 
-    dir_entry_count = valid_entries;
+    // Keep dir_entry_count at full capacity: the zeroed slots after the valid
+    // entries are the free slots that memefs_create() looks for.
     free(dir_data);
     return 0;
 }
@@ -393,8 +409,7 @@ static int memefs_readdir(const char *path, void *buf, fuse_fill_dir_t filler,
         if (dir_entries[i].type_permission == 0) continue;
         
         char filename[13];
-        snprintf(filename, sizeof(filename), "%.8s.%.3s", 
-                dir_entries[i].filename, dir_entries[i].filename + 8);
+        format_filename(dir_entries[i].filename, filename);
         filler(buf, filename, NULL, 0, 0);
     }
     
@@ -449,6 +464,11 @@ static int memefs_read(const char *path, char *buf, size_t size, off_t offset,
     uint16_t current_block = entry->start_block;
     if (current_block == END_OF_CHAIN) {
         return 0; // Empty file
+    }
+
+    // Skip to the block that contains the requested offset
+    for (off_t skip = offset / BLOCK_SIZE; skip > 0 && current_block != END_OF_CHAIN; skip--) {
+        current_block = fat[current_block];
     }
 
     size_t total_read = 0;
@@ -521,17 +541,15 @@ static int memefs_create(const char *path, mode_t mode, struct fuse_file_info *f
     }
     if (free_block == 0) return -ENOSPC;
 
-    // Parse filename into 8.3 format
+    // Parse filename into 8.3 format, rejecting names that do not fit
     const char *filename = strrchr(path, '/') + 1;
     const char *dot = strchr(filename, '.');
-    char base[MAX_FILENAME + 1] = {0};
-    char ext[MAX_EXTENSION + 1] = {0};
-    
-    if (dot && (dot - filename) <= MAX_FILENAME && strlen(dot + 1) <= MAX_EXTENSION) {
-        strncpy(base, filename, dot - filename);
-        strncpy(ext, dot + 1, MAX_EXTENSION);
-    } else {
-        strncpy(base, filename, MAX_FILENAME);
+    size_t base_len = dot ? (size_t)(dot - filename) : strlen(filename);
+    size_t ext_len = dot ? strlen(dot + 1) : 0;
+    if (base_len > MAX_FILENAME || ext_len > MAX_EXTENSION) return -ENAMETOOLONG;
+    if (base_len == 0 || (dot && ext_len == 0)) return -EINVAL;
+    for (const char *c = filename; *c; c++) {
+        if (c != dot && !is_valid_filename_char(*c)) return -EINVAL;
     }
 
     // Initialize directory entry
@@ -542,10 +560,8 @@ static int memefs_create(const char *path, mode_t mode, struct fuse_file_info *f
     
     // Format filename in 8.3 format (space padded)
     memset(entry->filename, ' ', 11);
-    strncpy(entry->filename, base, MAX_FILENAME);
-    if (ext[0]) {
-        strncpy(entry->filename + 8, ext, MAX_EXTENSION);
-    }
+    memcpy(entry->filename, filename, base_len);
+    if (dot) memcpy(entry->filename + MAX_FILENAME, dot + 1, ext_len);
 
     // Set metadata
     entry->file_size = 0;
@@ -572,6 +588,8 @@ static int memefs_create(const char *path, mode_t mode, struct fuse_file_info *f
     return 0;
 }
 
+static int memefs_truncate(const char *path, off_t size, struct fuse_file_info *fi);
+
 /* FUSE operation: write file data */
 static int memefs_write(const char *path, const char *buf, size_t size, off_t offset,
                        struct fuse_file_info *fi) {
@@ -581,9 +599,19 @@ static int memefs_write(const char *path, const char *buf, size_t size, off_t of
     DirEntry *entry = find_file(path);
     if (!entry) return -ENOENT;
 
+    // Writing past the end: fill the gap with zeros first
+    if (offset > (off_t)entry->file_size) {
+        int res = memefs_truncate(path, offset, fi);
+        if (res < 0) return res;
+    }
+
     // Calculate required blocks
     uint32_t required_blocks = (offset + size + BLOCK_SIZE - 1) / BLOCK_SIZE;
-    uint32_t current_blocks = (entry->file_size + BLOCK_SIZE - 1) / BLOCK_SIZE;
+    // Count the blocks really in the chain: a new, empty file already owns one
+    uint32_t current_blocks = 0;
+    for (uint16_t b = entry->start_block; b != END_OF_CHAIN; b = fat[b]) {
+        current_blocks++;
+    }
     
     // Allocate additional blocks if needed
     if (required_blocks > current_blocks) {
@@ -595,6 +623,7 @@ static int memefs_write(const char *path, const char *buf, size_t size, off_t of
                     last_block = i;
                     entry->start_block = i;
                     fat[i] = END_OF_CHAIN;
+                    current_blocks = 1;
                     break;
                 }
             }
@@ -682,8 +711,17 @@ static int memefs_truncate(const char *path, off_t size, struct fuse_file_info *
     if (size == current_size) return 0;
     
     if (size > current_size) {
-        // Extend file - let write handle allocation
-        return memefs_write(path, NULL, 0, size, NULL);
+        // Extend file with zeros; undo a partial extension if the disk fills up
+        static const char zeros[BLOCK_SIZE];
+        for (off_t pos = current_size; pos < size; ) {
+            size_t chunk = MIN((size_t)(size - pos), sizeof(zeros));
+            int res = memefs_write(path, zeros, chunk, pos, NULL);
+            if (res < 0) {
+                memefs_truncate(path, current_size, NULL);
+                return res;
+            }
+            pos += res;
+        }
     } else {
         // Shrink file - free excess blocks
         uint16_t block = entry->start_block;
@@ -827,17 +865,20 @@ int main(int argc, char *argv[]) {
         return 1;
     }
 
-    // Prepare FUSE arguments (skip image file path)
-    char *fuse_argv[argc];
-    fuse_argv[0] = argv[0];
+    // Prepare FUSE arguments (skip image file path). "-s" runs FUSE single-threaded:
+    // the operations share one file offset and in-memory tables without locking.
+    char *fuse_argv[argc + 1];
+    int fuse_argc = 0;
+    fuse_argv[fuse_argc++] = argv[0];
+    fuse_argv[fuse_argc++] = "-s";
     for (int i = 1; i < argc-2; i++) {
-        fuse_argv[i] = argv[i];
+        fuse_argv[fuse_argc++] = argv[i];
     }
-    fuse_argv[argc-2] = (char*)mountpoint;
-    fuse_argv[argc-1] = NULL;
+    fuse_argv[fuse_argc++] = (char*)mountpoint;
+    fuse_argv[fuse_argc] = NULL;
 
     // Start FUSE
-    int ret = fuse_main(argc-1, fuse_argv, &memefs_oper, NULL);
+    int ret = fuse_main(fuse_argc, fuse_argv, &memefs_oper, NULL);
     cleanup();
     return ret;
 }
